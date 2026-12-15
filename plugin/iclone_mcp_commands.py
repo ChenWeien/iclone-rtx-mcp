@@ -24,6 +24,7 @@ SUPPORTED_EXTENSIONS = {
     ".cccam",
     ".iparticle",
     ".ipkfx",
+    ".pkfx",
     ".ilflare",
     ".italk",
     ".imd",
@@ -59,6 +60,7 @@ SUPPORTED_EXTENSIONS = {
     ".iscript",
     ".ishoe",
     ".isubstance",
+    ".sbsar",
     ".isubstancesourcemap",
     ".iteeth",
     ".iterrain",
@@ -106,7 +108,7 @@ _COMMAND_PARAMETERS = {
         "time_ms",
         "frame",
     },
-    "import_asset": {"path", "name"},
+    "import_asset": {"path", "name", "material_index", "pack_path"},
     "delete_objects": {"object_ids"},
     "undo": set(),
     "redo": set(),
@@ -428,7 +430,60 @@ def _object_info(scene_object):
             },
         }
     )
+    try:
+        shadow_state = _object_shadow_state(scene_object)
+    except CommandError:
+        shadow_state = None
+    if shadow_state is not None:
+        result["shadow_state"] = shadow_state
     return result
+
+
+def _object_shadow_state(scene_object):
+    try:
+        import RLPy2
+        query = RLPy2.Query.GetInterface()
+        system = RLPy2.System.GetInterface()
+        get_shadow_state = getattr(query, "ShadowState", None)
+    except (ImportError, AttributeError):
+        return None
+    if query is None or system is None or not callable(get_shadow_state):
+        return None
+    try:
+        state = get_shadow_state(system.ToHandle(int(scene_object.GetID())))
+    except Exception as error:
+        raise CommandError("Could not read this object's shadow state.") from error
+    if not isinstance(state, (tuple, list)) or len(state) != 2:
+        raise CommandError("Reading object shadow state returned an invalid result.")
+    return {"cast_shadow": bool(state[0]), "receive_shadow": bool(state[1])}
+
+
+def _set_object_shadow_state(scene_object, cast_shadow, receive_shadow, all_levels=False):
+    try:
+        import RLPy2
+        edit = RLPy2.Edit.GetInterface()
+        system = RLPy2.System.GetInterface()
+        set_shadow_state = getattr(edit, "SetShadowState", None)
+    except (ImportError, AttributeError) as error:
+        raise CommandError(
+            "Object shadow controls require the updated RLPy2 API; rebuild and restart iClone."
+        ) from error
+    if edit is None or system is None or not callable(set_shadow_state):
+        raise CommandError(
+            "Object shadow controls require the updated RLPy2 API; rebuild and restart iClone."
+        )
+
+    set_shadow_state(
+        system.ToHandle(int(scene_object.GetID())),
+        bool(cast_shadow),
+        bool(receive_shadow),
+        bool(all_levels),
+        True,
+    )
+    state = _object_shadow_state(scene_object)
+    if state != {"cast_shadow": bool(cast_shadow), "receive_shadow": bool(receive_shadow)}:
+        raise CommandError("The requested object shadow state did not read back correctly.")
+    return state
 
 
 def _get_status(host, port, include=None):
@@ -619,7 +674,58 @@ def _set_transform(params):
     }
 
 
-def _import_asset(path, name):
+def _import_substance_archive(path, material_index):
+    selected = list(RLPy.RScene.GetSelectedObjects() or [])
+    if len(selected) != 1:
+        raise CommandError(
+            "Select exactly one target object before importing a .sbsar archive."
+        )
+
+    _begin_action("MCP Import Substance Archive")
+    try:
+        _check_status(
+            RLPy.RFileIO.LoadSubstance(selected[0], material_index, path, True),
+            "Loading Substance archive",
+        )
+    finally:
+        _end_action()
+
+    return {
+        "loaded_substance": {
+            "path": path,
+            "file_name": os.path.basename(path),
+            "object": _summary(selected[0]),
+            "material_index": material_index,
+        }
+    }
+
+
+def _has_popcorn_fx_pack(directory):
+    if not os.path.isdir(directory):
+        return False
+    try:
+        with os.scandir(directory) as entries:
+            return any(
+                entry.is_file() and entry.name.lower().endswith(".pkproj")
+                for entry in entries
+            )
+    except OSError:
+        return False
+
+
+def _find_popcorn_fx_pack(path):
+    directory = os.path.dirname(path)
+    while directory:
+        if _has_popcorn_fx_pack(directory):
+            return directory
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
+    return None
+
+
+def _import_asset(path, name, material_index, pack_path=None):
     if not isinstance(path, str) or not path:
         raise CommandError("path must be a non-empty string.")
     if not os.path.isabs(path):
@@ -632,6 +738,38 @@ def _import_asset(path, name):
         raise CommandError("Unsupported asset extension: {0}".format(extension or "<none>"))
     if name is not None and (not isinstance(name, str) or not name.strip()):
         raise CommandError("name must be a non-empty string when supplied.")
+    if (
+        isinstance(material_index, bool)
+        or not isinstance(material_index, int)
+        or material_index < 0
+    ):
+        raise CommandError("material_index must be a non-negative integer.")
+    if pack_path is not None and extension != ".pkfx":
+        raise CommandError("pack_path can only be used when importing a .pkfx file.")
+    if extension == ".sbsar":
+        if name is not None:
+            raise CommandError("name cannot be used when importing a .sbsar archive.")
+        return _import_substance_archive(path, material_index)
+    if material_index != 0:
+        raise CommandError("material_index can only be used when importing a .sbsar archive.")
+    if extension == ".pkfx":
+        if pack_path is not None:
+            if not isinstance(pack_path, str) or not pack_path:
+                raise CommandError("pack_path must be a non-empty directory path.")
+            if not os.path.isabs(pack_path):
+                raise CommandError("pack_path must be absolute.")
+            pack_path = os.path.normpath(pack_path)
+            if not _has_popcorn_fx_pack(pack_path):
+                raise CommandError(
+                    "pack_path must be an existing directory containing a .pkproj file."
+                )
+        else:
+            pack_path = _find_popcorn_fx_pack(path)
+            if pack_path is None:
+                raise CommandError(
+                    ".pkfx imports require a .pkproj file in the same directory or an ancestor; "
+                    "otherwise supply pack_path to its directory."
+                )
 
     before_ids = {str(obj.GetID()) for obj in _all_objects()}
     imported = []
@@ -639,7 +777,10 @@ def _import_asset(path, name):
     _begin_action("MCP Import Asset")
     try:
         RLPy.RScene.ClearSelectObjects()
-        loaded_object = RLPy.RFileIO.LoadObject(path, True)
+        if extension == ".pkfx":
+            loaded_object = RLPy.RFileIO.LoadPkfxObject(path, pack_path, True)
+        else:
+            loaded_object = RLPy.RFileIO.LoadObject(path, True)
         after_objects = _all_objects()
         imported = [obj for obj in after_objects if str(obj.GetID()) not in before_ids]
         if not imported and loaded_object is not None:
@@ -743,7 +884,12 @@ def dispatch(command_type, params, host, port):
     if command_type == "set_transform":
         return _set_transform(params)
     if command_type == "import_asset":
-        return _import_asset(params.get("path"), params.get("name"))
+        return _import_asset(
+            params.get("path"),
+            params.get("name"),
+            params.get("material_index", 0),
+            params.get("pack_path"),
+        )
     if command_type == "delete_objects":
         return _delete_objects(params.get("object_ids"))
     if command_type == "undo":

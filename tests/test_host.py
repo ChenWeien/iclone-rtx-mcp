@@ -304,12 +304,20 @@ def fake_rlopen():
 
 
 class FakeFileIO(object):
+    calls = []
+    pkfx_calls = []
+
     @staticmethod
     def LoadObject(path, unused_record_step):
+        FakeFileIO.calls.append(path)
         object_type = (
             commands.RLPy.EObjectType_LensFlare
             if path.lower().endswith(".ilflare")
-            else commands.RLPy.EObjectType_Prop
+            else (
+                commands.RLPy.EObjectType_PopcornFX
+                if path.lower().endswith((".ipkfx", ".pkfx"))
+                else commands.RLPy.EObjectType_Prop
+            )
         )
         scene_object = SceneObject(
             "imported", "Imported", object_type
@@ -317,6 +325,11 @@ class FakeFileIO(object):
         FakeScene.objects.append(scene_object)
         FakeScene.selected = [scene_object]
         return scene_object
+
+    @staticmethod
+    def LoadPkfxObject(path, pack_path, unused_record_step):
+        FakeFileIO.pkfx_calls.append((path, pack_path))
+        return FakeFileIO.LoadObject(path, unused_record_step)
 
 
 class FakeApplication(object):
@@ -384,6 +397,8 @@ class CommandTests(unittest.TestCase):
         commands._UPSTREAM_TOOL_REGISTRY = None
         commands._ready_at = 0.0
         commands._delete_with_undo = REAL_DELETE_WITH_UNDO
+        FakeFileIO.calls = []
+        FakeFileIO.pkfx_calls = []
         first = SceneObject("one", "First", commands.RLPy.EObjectType_Avatar)
         second = SceneObject("two", "Second", commands.RLPy.EObjectType_Prop)
         FakeScene.objects = [first, second]
@@ -650,6 +665,85 @@ class CommandTests(unittest.TestCase):
             result["imported_objects"],
             [{"id": "imported", "name": "MCP Prop", "type": "Prop"}],
         )
+
+    def test_pkfx_import_requires_pack_before_calling_native_loader(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "effect.pkfx")
+            with open(path, "wb") as asset:
+                asset.write(b"test")
+            with self.assertRaisesRegex(commands.CommandError, r"\.pkproj"):
+                commands.dispatch(
+                    "import_asset", {"path": path}, "127.0.0.1", 9880
+                )
+
+        self.assertEqual(FakeFileIO.calls, [])
+
+    def test_pkfx_import_uses_object_loader_inside_pack(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pack_directory = os.path.join(directory, "Pack")
+            effect_directory = os.path.join(pack_directory, "Effects")
+            os.makedirs(effect_directory)
+            path = os.path.join(effect_directory, "effect.pkfx")
+            with open(path, "wb") as asset:
+                asset.write(b"test")
+            with open(os.path.join(pack_directory, "effect.pkproj"), "wb") as pack:
+                pack.write(b"test")
+
+            result = commands.dispatch(
+                "import_asset",
+                {"path": path, "name": "Imported Effect"},
+                "127.0.0.1",
+                9880,
+            )
+
+        self.assertEqual(FakeFileIO.calls, [os.path.normpath(path)])
+        self.assertEqual(
+            FakeFileIO.pkfx_calls,
+            [(os.path.normpath(path), os.path.normpath(pack_directory))],
+        )
+        self.assertEqual(
+            result["imported_objects"],
+            [{"id": "imported", "name": "Imported Effect", "type": "PopcornFX"}],
+        )
+
+    def test_pkfx_import_accepts_explicit_external_pack_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pack_directory = os.path.join(directory, "Pack")
+            effect_directory = os.path.join(directory, "LooseEffects")
+            os.makedirs(pack_directory)
+            os.makedirs(effect_directory)
+            path = os.path.join(effect_directory, "effect.pkfx")
+            with open(path, "wb") as asset:
+                asset.write(b"test")
+            with open(os.path.join(pack_directory, "effect.pkproj"), "wb") as pack:
+                pack.write(b"test")
+
+            result = commands.dispatch(
+                "import_asset",
+                {"path": path, "pack_path": pack_directory},
+                "127.0.0.1",
+                9880,
+            )
+
+        self.assertEqual(
+            FakeFileIO.pkfx_calls,
+            [(os.path.normpath(path), os.path.normpath(pack_directory))],
+        )
+        self.assertEqual(len(result["imported_objects"]), 1)
+
+    def test_pkfx_import_rejects_invalid_explicit_pack_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "effect.pkfx")
+            with open(path, "wb") as asset:
+                asset.write(b"test")
+            with self.assertRaisesRegex(commands.CommandError, r"\.pkproj"):
+                commands.dispatch(
+                    "import_asset",
+                    {"path": path, "pack_path": directory},
+                    "127.0.0.1",
+                    9880,
+                )
+        self.assertEqual(FakeFileIO.calls, [])
 
     def test_import_discovers_lens_flare_and_name_based_tools(self):
         with tempfile.TemporaryDirectory() as directory:

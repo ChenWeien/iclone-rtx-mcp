@@ -184,11 +184,18 @@ async def set_transform(
 
 
 @mcp.tool(title="Import iClone asset", annotations=MUTATION)
-async def import_asset(path: str, name: str | None = None) -> dict[str, Any]:
-    """Import a supported object asset from an absolute local filesystem path."""
-    params: dict[str, Any] = {"path": path}
+async def import_asset(
+    path: str,
+    name: str | None = None,
+    material_index: int = 0,
+    pack_path: str | None = None,
+) -> dict[str, Any]:
+    """Import assets, load .sbsar materials, or import .pkfx effects into the scene."""
+    params: dict[str, Any] = {"path": path, "material_index": material_index}
     if name is not None:
         params["name"] = name
+    if pack_path is not None:
+        params["pack_path"] = pack_path
     return await connection.request("import_asset", params)
 
 

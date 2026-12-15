@@ -143,8 +143,19 @@ Restart the AP plugin and refresh the MCP client's tool catalog after updating.
 `import_asset` accepts:
 
 `.iavatar`, `.ccavatar`, `.iacc`, `.ccacc`, `.iprop`, `.imdprop`,
-`.iimglayer`, `.ilight`, `.icam`, `.cccam`, `.iparticle`, `.ipkfx`,
-`.iLflare`, and `.fbx`.
+`.iimglayer`, `.ilight`, `.icam`, `.cccam`, `.iparticle`, `.ipkfx`, `.pkfx`,
+`.iLflare`, `.fbx`, and `.sbsar`.
+
+Loading `.sbsar` requires exactly one selected target object. The optional
+`material_index` selects its zero-based material slot and defaults to `0`.
+The optional `name` parameter applies to object imports and cannot be used for
+Substance archives.
+
+Loading `.pkfx` imports a PopcornFX effect as a new scene object. It requires
+the PopcornFX plugin and a `.pkproj` file in the same directory or an ancestor.
+When the pack is stored elsewhere, pass `pack_path` as the absolute directory
+that contains its `.pkproj` file. If no pack is found and `pack_path` is omitted,
+`import_asset` returns an error instead of opening the native folder picker.
 
 It intentionally does not expose arbitrary Python execution or remote network
 access. Optional RLPy APIs such as experimental GLB/OBJ/Alembic export and

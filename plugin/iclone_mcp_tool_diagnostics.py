@@ -32,6 +32,20 @@ def _call_value(name, *args):
         return {"error": str(error)}
 
 
+def _content_folder_value(name):
+    folder_type = getattr(RLPy, "ETemplateRootFolder_AvatarControl", None)
+    if folder_type is None:
+        return {"error": "ETemplateRootFolder_AvatarControl is not exposed by this iClone build"}
+    return _call_value(name, folder_type)
+
+
+def _content_folder_path(name):
+    value = _content_folder_value(name)
+    if isinstance(value, dict) and value.get("error"):
+        raise RuntimeError(value["error"])
+    return value
+
+
 def get_application_info(_args):
     """Return read-only host information, without relying on iClone 7 APIs."""
     return {
@@ -49,8 +63,8 @@ def get_application_info(_args):
         "current_project_path": _call("GetCurrentProjectPath"),
         "template_data_path": _call("GetTemplateDataPath"),
         "custom_data_path": _call("GetCustomDataPath"),
-        "custom_content_folder": _call("GetCustomContentFolder"),
-        "default_content_folder": _call("GetDefaultContentFolder"),
+        "custom_content_folder": _content_folder_value("GetCustomContentFolder"),
+        "default_content_folder": _content_folder_value("GetDefaultContentFolder"),
         "default_project_path": _call("GetDefaultProjectPath"),
     }
 
@@ -106,7 +120,7 @@ def get_license_state(_args):
 
 
 def list_content_folders(args):
-    parent = args.get("parent") or _call("GetDefaultContentFolder")
+    parent = args.get("parent") or _content_folder_path("GetDefaultContentFolder")
     if not parent or not isinstance(parent, str) or not os.path.isdir(parent):
         raise FileNotFoundError("Content folder not found: %s" % parent)
     method = getattr(RLPy.RApplication, "GetContentFoldersInFolder", None)
@@ -117,7 +131,7 @@ def list_content_folders(args):
 
 
 def list_content_files(args):
-    parent = args.get("parent") or _call("GetDefaultContentFolder")
+    parent = args.get("parent") or _content_folder_path("GetDefaultContentFolder")
     if not parent or not isinstance(parent, str) or not os.path.isdir(parent):
         raise FileNotFoundError("Content folder not found: %s" % parent)
     method = getattr(RLPy.RApplication, "GetContentFilesInFolder", None)

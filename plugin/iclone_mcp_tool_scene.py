@@ -113,7 +113,7 @@ def select_object(args):
 
 
 def set_visibility(args):
-    obj = find_by_name(args["name"])
+    obj = _state_target(args)
     result = obj.SetVisible(RLPy.RGlobal.GetTime(), args["visible"])
     if result != RLPy.RStatus.Success:
         raise RuntimeError("iClone could not change visibility")
@@ -185,21 +185,61 @@ def align_object(args):
 
 
 def set_static(args):
-    obj = find_by_name(args["name"])
+    obj = _state_target(args)
     result = obj.SetStatic(args["static"])
     if result is not None and result != RLPy.RStatus.Success:
         raise RuntimeError("iClone could not change static state")
     return {"status": "ok", "name": obj.GetName(), "static": args["static"]}
 
 
+def _state_target(args):
+    object_id = args.get("object_id")
+    name = args.get("name")
+    if object_id and name:
+        raise ValueError("Provide either object_id or name, not both")
+    if object_id:
+        from iclone_mcp_commands import _require_object
+        return _require_object(object_id)
+    if name:
+        return find_by_name(name)
+    raise ValueError("Provide object_id or name")
+
+
 def set_object_state(args):
-    if "visible" not in args and "static" not in args:
-        raise ValueError("Provide visible and/or static")
-    result = {"status": "ok", "name": find_by_name(args["name"]).GetName()}
+    state_keys = ("visible", "static", "cast_shadow", "receive_shadow")
+    if not any(key in args for key in state_keys):
+        raise ValueError("Provide visible, static, cast_shadow, or receive_shadow")
+    if "all_levels" in args and not any(key in args for key in ("cast_shadow", "receive_shadow")):
+        raise ValueError("all_levels requires cast_shadow and/or receive_shadow")
+    for key in state_keys + ("all_levels",):
+        if key in args and not isinstance(args[key], bool):
+            raise ValueError("%s must be a boolean" % key)
+
+    obj = _state_target(args)
+    result = {"status": "ok", "object_id": str(obj.GetID()), "name": obj.GetName()}
     if "visible" in args:
-        result["visibility"] = set_visibility(args)
+        visibility = obj.SetVisible(RLPy.RGlobal.GetTime(), args["visible"])
+        if visibility != RLPy.RStatus.Success:
+            raise RuntimeError("iClone could not change visibility")
+        result["visibility"] = args["visible"]
     if "static" in args:
-        result["static_state"] = set_static(args)
+        static = obj.SetStatic(args["static"])
+        if static is not None and static != RLPy.RStatus.Success:
+            raise RuntimeError("iClone could not change static state")
+        result["static_state"] = args["static"]
+    if "cast_shadow" in args or "receive_shadow" in args:
+        from iclone_mcp_commands import _object_shadow_state, _set_object_shadow_state
+        current = _object_shadow_state(obj)
+        if current is None:
+            raise RuntimeError(
+                "Object shadow controls require the updated RLPy2 API; rebuild and restart iClone."
+            )
+        result["shadow_state"] = _set_object_shadow_state(
+            obj,
+            args.get("cast_shadow", current["cast_shadow"]),
+            args.get("receive_shadow", current["receive_shadow"]),
+            args.get("all_levels", False),
+        )
     return result
 
 
@@ -284,15 +324,18 @@ def register(registry):
     registry["set_object_state"] = {
         "handler": set_object_state,
         "main_thread": True,
-        "description": "Set object visibility and/or static state.",
+        "description": "Set object visibility, static state, and Cast Shadow/Receive Shadow flags. Identify by object_id (preferred) or name. Shadow flags can be set independently; both true means All Shadows. all_levels applies shadow changes through the object tree and defaults to false.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "name": {"type": "string"},
+                "object_id": {"type": "string"},
                 "visible": {"type": "boolean"},
                 "static": {"type": "boolean"},
+                "cast_shadow": {"type": "boolean"},
+                "receive_shadow": {"type": "boolean"},
+                "all_levels": {"type": "boolean"},
             },
-            "required": ["name"],
         },
     }
 
